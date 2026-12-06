@@ -1,57 +1,53 @@
 name: Supabase keepalive
 
-# Freeプランのプロジェクトは7日間DBアクティビティがないと自動で一時停止される。
-# 1日1回クエリを投げてタイマーをリセットする。
-# 実運用が始まってチームが毎日アクセスするようになれば、このワークフローは不要。
-#
-# Secretsを使わずsupabase-config.jsから値を読むのは、そこに書かれているのが
-# クライアントに埋め込まれる前提のanon keyだけであり、二重管理を避けるため。
+# Supabase Free のデータベース利用が少ない期間に、読み取りを定期実行する。
+# 公開リポジトリが60日間無活動だと定期実行が無効になる。復旧手順は仕様書を参照。
 
 on:
   schedule:
-    # 毎日 03:17 UTC = 12:17 JST（GitHubの定時実行は混雑する毎時00分を避ける）
-    - cron: '17 3 * * *'
+    # 毎日 03:37 UTC = 12:37 JST（混雑する毎時00分を避ける）
+    - cron: '37 3 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/supabase-keepalive.yml
+      - docs/assets/js/supabase-config.js
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   ping:
-    # フォーク先などで誤ってSupabaseにpingが送られないよう、本家リポジトリでのみ実行する
-    if: github.repository == 'satoshi-tateishi/LoadSym'
+    if: github.repository == 'satoshi-tateishi/LoadSym' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Read Supabase config
-        id: config
+      - name: Check Supabase Data API
+        shell: bash
         run: |
-          FILE=docs/assets/js/supabase-config.js
-          URL=$(grep -o "https://[a-z0-9]*\.supabase\.co" "$FILE" | head -1)
-          KEY=$(grep -o "eyJ[A-Za-z0-9._-]*" "$FILE" | head -1)
-          if [ -z "$URL" ] || [ -z "$KEY" ]; then
-            echo "Failed to parse SUPABASE_URL / SUPABASE_ANON_KEY from $FILE"
+          config=docs/assets/js/supabase-config.js
+          supabase_url=$(sed -nE "s/^export const SUPABASE_URL = '([^']+)';$/\1/p" "$config")
+          anon_key=$(sed -nE "s/^export const SUPABASE_ANON_KEY = '([^']+)';$/\1/p" "$config")
+          if [[ ! "$supabase_url" =~ ^https://[a-z0-9]+\.supabase\.co$ || -z "$anon_key" ]]; then
+            echo "::error::Unable to read Supabase URL or anon key from $config"
             exit 1
           fi
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
-      - name: Ping database
-        env:
-          URL: ${{ steps.config.outputs.url }}
-          KEY: ${{ steps.config.outputs.key }}
-        run: |
-          # equipments への select は anon ロールでもRLSで空配列が返るだけだが、
-          # PostgRESTがPostgresに接続してクエリを実行するためアクティビティとして記録される。
-          CODE=$(curl -sS -o /tmp/ping.json -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 10 \
-            "$URL/rest/v1/equipments?select=id&limit=1" \
-            -H "apikey: $KEY" \
-            -H "Authorization: Bearer $KEY")
-          echo "HTTP $CODE"
-          cat /tmp/ping.json
-          echo
-          if [ "$CODE" != "200" ]; then
-            echo "::error::Supabase ping failed with HTTP $CODE"
+          # 既存のRLSにより anon ロールには行が返らない。実行ログにはHTTPステータスだけを記録する。
+          if ! http_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 20 --retry 2 --retry-delay 5 \
+            --header "apikey: $anon_key" --header "Authorization: Bearer $anon_key" \
+            "$supabase_url/rest/v1/equipments?select=id&limit=1"); then
+            echo '::error::Unable to reach Supabase Data API. Check the project status in the Supabase dashboard.'
             exit 1
           fi
+          if [[ "$http_status" != 200 ]]; then
+            echo "::error::Supabase Data API returned HTTP $http_status. Check the project status and API configuration."
+            exit 1
+          fi
+          echo 'Supabase Data API returned HTTP 200.'

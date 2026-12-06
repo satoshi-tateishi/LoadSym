@@ -3,7 +3,7 @@
 本書はパイロット版の**確定仕様**を記録する。実装前の構想段階の内容を含む場合は「将来対応」と明記する。
 実装が進んだ段階で、本書は「実装済みの内容のみを記録する」形式へ改訂する。
 
-- 最終更新: 2026-08-20
+- 最終更新: 2026-12-06
 - 参照実装: 社内アプリ **TFViewer**（GitHub Pages + Supabase + パスワード認証）の構成を踏襲する
 
 ---
@@ -23,7 +23,9 @@
     - `docs/.nojekyll` を置き、Jekyll による処理を無効化する。
 - **バックエンド / データベース**: Supabase
     - PostgreSQL、認証（Auth）、行レベルセキュリティ（RLS）を利用する。
-    - Supabase 無料プランの自動停止を防ぐため、GitHub Actions で日次の keepalive リクエストを送る。
+    - Supabase 無料プランの自動停止対策として、GitHub Actions の `Supabase keepalive` を毎日 12:37 JST に実行する。`main` でワークフローや接続設定を更新したときと、`Run workflow` からの手動実行時にも動作する。
+    - `supabase-config.js` の本番 URL と公開 `anon key` を使い、Data API で `equipments` を読み取り確認する。実行ログには HTTP ステータスを記録し、接続エラーまたは HTTP 200 以外を失敗として扱う。
+    - 公開リポジトリでは、60 日間リポジトリの活動がないと GitHub が定期実行を無効にする。その場合は [Actions の Supabase keepalive](https://github.com/satoshi-tateishi/LoadSym/actions/workflows/supabase-keepalive.yml) で `Enable workflow` を選ぶ。Supabase が `PAUSED` ならダッシュボードで `Resume project` を実行し、その後 `Run workflow` で疎通を確認する。
 - **フロントエンド技術**:
     - 素の ES Modules（アプリコードはバンドルしない）、MPA（1 HTML = 1 画面）、ページ遷移は `window.location.href`。
     - Alpine.js（UI 状態）、htmx（共通ヘッダーと機材フォームのHTMLパーシャル読み込み）。外部 CDN は**バージョン固定＋SRI＋crossorigin**。
